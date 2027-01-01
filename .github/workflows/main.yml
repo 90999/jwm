@@ -48,7 +48,14 @@ jobs:
         run: |
           set -euo pipefail
           cd jwm
+
+          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而 26.04 自带的是 0.22；
+          # autogen.sh 又未调用 autopoint，导致 "gettext infrastructure mismatch"。
+          # 去掉写死的版本要求，用当前 gettext 刷新 po 基础设施后再 autoreconf。
+          sed -i '/AM_GNU_GETTEXT_VERSION/d' configure.ac
+          autopoint --force
           ./autogen.sh
+
           ./configure \
             --prefix=/usr \
             --sysconfdir=/etc \

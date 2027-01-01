@@ -1,4 +1,4 @@
-name: Build JWM multi-arch
+name: Build JWM for i2957U
 
 on:
   push:
@@ -11,92 +11,23 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: x86-64-baseline
-            runner: ubuntu-26.04
-            arch: amd64
-            triplet: x86_64-linux-gnu
-            cflags: "-O2 -march=x86-64 -mtune=generic"
-            cross: false
-            rebuild_deps: true
-
-          - name: x86-64-v2
-            runner: ubuntu-26.04
-            arch: amd64
-            triplet: x86_64-linux-gnu
-            cflags: "-O2 -march=x86-64-v2"
-            cross: false
-            rebuild_deps: false
-
-          - name: x86-64-v3
-            runner: ubuntu-26.04
-            arch: amd64
-            triplet: x86_64-linux-gnu
-            cflags: "-O2 -march=x86-64-v3"
-            cross: false
-            rebuild_deps: false
-
-          - name: x86-64-v4
-            runner: ubuntu-26.04
-            arch: amd64
-            triplet: x86_64-linux-gnu
-            cflags: "-O2 -march=x86-64-v4"
-            cross: false
-            rebuild_deps: false
-
-          - name: arm32
-            runner: ubuntu-26.04
-            arch: armhf
-            triplet: arm-linux-gnueabihf
-            cflags: "-O2 -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard"
-            cross: true
-            rebuild_deps: false
-
-          - name: arm64
-            runner: ubuntu-26.04-arm
-            arch: arm64
-            triplet: aarch64-linux-gnu
-            cflags: "-O2 -march=armv8-a"
-            cross: false
-            rebuild_deps: false
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Install build dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
-
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              --no-install-recommends \
-              build-essential \
-              autoconf automake libtool pkg-config gettext autopoint \
-              dpkg-dev file patchelf \
-              gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
-              libx11-dev:armhf libxext-dev:armhf libxft-dev:armhf \
-              libxinerama-dev:armhf libxmu-dev:armhf libxpm-dev:armhf \
-              libxrender-dev:armhf \
-              libpng-dev:armhf libjpeg-dev:armhf \
-              libcairo2-dev:armhf librsvg2-dev:armhf \
-              libpango1.0-dev:armhf \
-              libfreetype-dev:armhf libfontconfig-dev:armhf \
-              libgdk-pixbuf-2.0-dev:armhf
-          else
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              --no-install-recommends \
-              build-essential \
-              autoconf automake libtool pkg-config gettext autopoint \
-              dpkg-dev file patchelf \
-              libx11-dev libxext-dev libxft-dev libxinerama-dev \
-              libxmu-dev libxpm-dev libxrender-dev \
-              libpng-dev libjpeg-dev \
-              libcairo2-dev librsvg2-dev libpango1.0-dev \
-              libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
-          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            build-essential \
+            autoconf automake libtool pkg-config gettext autopoint \
+            dpkg-dev file \
+            libx11-dev libxext-dev libxft-dev libxinerama-dev \
+            libxmu-dev libxpm-dev libxrender-dev \
+            libpng-dev libjpeg-dev \
+            libcairo2-dev librsvg2-dev libpango1.0-dev \
+            libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
 
       - name: Checkout JWM source
         uses: actions/checkout@v4
@@ -105,129 +36,12 @@ jobs:
           ref: ${{ env.JWM_REF }}
           path: jwm
 
-      - name: Build baseline dependency libraries
-        if: matrix.rebuild_deps == 'true'
-        env:
-          CFLAGS: ${{ matrix.cflags }}
-          CXXFLAGS: ${{ matrix.cflags }}
-        run: |
-          set -euo pipefail
-
-          DEP_ROOT="$GITHUB_WORKSPACE/deps"
-          PREFIX="$DEP_ROOT/prefix"
-          BUILD="$DEP_ROOT/build"
-          mkdir -p "$PREFIX" "$BUILD"
-
-          # 这些是 JWM 直接使用的主要库。
-          # 它们的传递依赖，例如 libglib、libpixman、libharfbuzz 等，
-          # 仍可能保留 Ubuntu 26.04 的 ISA 标记；
-          # 因此最后会扫描整个 DESTDIR，发现高 ISA 库时直接失败。
-          PACKAGES="
-            zlib1g-dev
-            libpng-dev
-            libjpeg-dev
-            libfreetype-dev
-            libfontconfig-dev
-            libxrender-dev
-            libxft-dev
-            libxpm-dev
-            libxmu-dev
-            libxinerama-dev
-            libcairo2-dev
-            libgdk-pixbuf-2.0-dev
-            librsvg2-dev
-            libpango1.0-dev
-          "
-
-          cd "$BUILD"
-          apt-get download $PACKAGES
-
-          for deb in *.deb; do
-            dpkg-deb -x "$deb" "$PREFIX"
-          done
-
-          # 让 pkg-config 只查找刚解压出来的 baseline 依赖。
-          export PKG_CONFIG_PATH="$(find "$PREFIX/usr/lib/x86_64-linux-gnu/pkgconfig" -maxdepth 1 -type d | tr '\n' ':')"
-          export PKG_CONFIG_LIBDIR="$PREFIX/usr/lib/x86_64-linux-gnu/pkgconfig:$PREFIX/usr/share/pkgconfig"
-          export CPPFLAGS="-I$PREFIX/usr/include"
-          export LDFLAGS="-L$PREFIX/usr/lib/x86_64-linux-gnu -Wl,-rpath,$PREFIX/usr/lib/x86_64-linux-gnu"
-
-          # 逐个编译需要从源码重建的库。
-          # 这里采用 meson/cmake/autotools 的通用顺序；
-          # 若某个库在 26.04 上无法从源码构建，应改为下载其源码包并使用 debuild。
-          build_meson() {
-            local name="$1"
-            local src="$BUILD/$name"
-            mkdir -p "$src"
-            apt-get source "$name"
-            local dir
-            dir=$(find "$BUILD" -maxdepth 1 -type d -name "${name}-*" | head -1)
-            cd "$dir"
-            meson setup build \
-              --prefix="$PREFIX" \
-              --libdir="lib/x86_64-linux-gnu" \
-              --buildtype=release \
-              -Ddefault_library=shared
-            meson compile -C build
-            meson install -C build
-          }
-
-          build_cmake() {
-            local name="$1"
-            apt-get source "$name"
-            local dir
-            dir=$(find "$BUILD" -maxdepth 1 -type d -name "${name}-*" | head -1)
-            cd "$dir"
-            cmake -S . -B build \
-              -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-              -DCMAKE_INSTALL_LIBDIR="lib/x86_64-linux-gnu" \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DBUILD_SHARED_LIBS=ON
-            cmake --build build -j"$(nproc)"
-            cmake --install build
-          }
-
-          build_autotools() {
-            local name="$1"
-            apt-get source "$name"
-            local dir
-            dir=$(find "$BUILD" -maxdepth 1 -type d -name "${name}-*" | head -1)
-            cd "$dir"
-            if [ -x ./autogen.sh ]; then
-              ./autogen.sh
-            elif [ -f ./configure.ac ]; then
-              autoreconf -fi
-            fi
-            ./configure \
-              --prefix="$PREFIX" \
-              --libdir="$PREFIX/usr/lib/x86_64-linux-gnu" \
-              --disable-static
-            make -j"$(nproc)"
-            make install
-          }
-
-          # 按依赖顺序重建。
-          # 如果某个库的构建系统或版本不兼容，CI 会在这里明确报错。
-          build_autotools zlib
-          build_cmake libpng
-          build_autotools libjpeg-turbo
-          build_autotools freetype2
-          build_autotools fontconfig
-          build_autotools libxrender
-          build_autotools libxft
-          build_autotools libxpm
-          build_autotools libxmu
-          build_autotools libxinerama
-          build_meson pixman
-          build_meson cairo
-          build_meson gdk-pixbuf
-          build_meson pango
-          build_meson librsvg
-
       - name: Configure and build
         env:
-          CFLAGS: ${{ matrix.cflags }}
-          CXXFLAGS: ${{ matrix.cflags }}
+          # i2957U 是 Haswell 低功耗处理器，不保证支持 x86-64-v2。
+          # 强制生成基础 x86-64 指令。
+          CFLAGS: "-O2 -march=x86-64 -mtune=generic"
+          CXXFLAGS: "-O2 -march=x86-64 -mtune=generic"
         run: |
           set -euo pipefail
           cd jwm
@@ -237,66 +51,53 @@ jobs:
           autopoint --force
           ./autogen.sh
 
-          if [ "${{ matrix.rebuild_deps }}" = "true" ]; then
-            DEP_PREFIX="$GITHUB_WORKSPACE/deps/prefix"
-
-            export PKG_CONFIG_PATH="$(find "$DEP_PREFIX/usr/lib/x86_64-linux-gnu/pkgconfig" -maxdepth 1 -type d | tr '\n' ':')"
-            export PKG_CONFIG_LIBDIR="$DEP_PREFIX/usr/lib/x86_64-linux-gnu/pkgconfig:$DEP_PREFIX/usr/share/pkgconfig"
-            export CPPFLAGS="-I$DEP_PREFIX/usr/include"
-            export LDFLAGS="-L$DEP_PREFIX/usr/lib/x86_64-linux-gnu -Wl,-rpath,$DEP_PREFIX/usr/lib/x86_64-linux-gnu"
-
-            ./configure \
-              --prefix=/usr \
-              --sysconfdir=/etc \
-              --disable-silent-rules
-          elif [ "${{ matrix.cross }}" = "true" ]; then
-            export PKG_CONFIG_LIBDIR="/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/arm-linux-gnueabihf/pkgconfig"
-            export PKG_CONFIG_PATH=""
-
-            ./configure \
-              --host="${{ matrix.triplet }}" \
-              --build="$(dpkg-architecture -qDEB_BUILD_GNU_TYPE)" \
-              --prefix=/usr \
-              --sysconfdir=/etc \
-              --disable-silent-rules \
-              CC="${{ matrix.triplet }}-gcc" \
-              CXX="${{ matrix.triplet }}-g++" \
-              AR="${{ matrix.triplet }}-ar" \
-              RANLIB="${{ matrix.triplet }}-ranlib" \
-              STRIP="${{ matrix.triplet }}-strip"
-          else
-            ./configure \
-              --prefix=/usr \
-              --sysconfdir=/etc \
-              --disable-silent-rules
-          fi
+          ./configure \
+            --prefix=/usr \
+            --sysconfdir=/etc \
+            --disable-silent-rules
 
           make -j"$(nproc)"
 
-      - name: Verify architecture
+      - name: Verify binary and dependency ISA levels
         run: |
           set -euo pipefail
           cd jwm
 
+          echo "== JWM ELF information =="
           file src/jwm
           readelf -h src/jwm | grep -E 'Machine:|Class:'
 
-          if [ "${{ matrix.rebuild_deps }}" = "true" ]; then
-            echo "Checking JWM and all bundled libraries for ISA level..."
-            find "$GITHUB_WORKSPACE/deps/prefix" -type f \( -name '*.so' -o -name '*.so.*' \) -print0 |
-              while IFS= read -r -d '' lib; do
-                level=$(readelf -n "$lib" 2>/dev/null |
-                  grep -oP 'x86-64 ISA level needed: \Kv[0-9]+' |
-                  head -1 || true)
-                if [ -n "$level" ] && [ "$level" != "v1" ]; then
-                  echo "ERROR: $lib requires $level"
-                  exit 1
-                fi
-              done
+          echo "== JWM ISA property =="
+          readelf -n src/jwm | grep -i 'ISA level' || true
+
+          echo "== Shared library ISA properties =="
+          ldd src/jwm | awk '{print $3}' | while read -r lib; do
+            [ -f "$lib" ] || continue
+            level=$(readelf -n "$lib" 2>/dev/null |
+              grep -oP 'x86-64 ISA level needed: \Kv[0-9]+' |
+              head -1 || true)
+
+            if [ -n "$level" ]; then
+              echo "$level  $lib"
+            fi
+          done | sort -u
+
+          # 主程序必须是基础 x86-64；任何依赖要求 v2/v3/v4 都直接失败。
+          if readelf -n src/jwm | grep -Eq 'x86-64 ISA level needed: v[234]'; then
+            echo "ERROR: JWM itself requires x86-64-v2 or higher" >&2
+            exit 1
+          fi
+
+          if ldd src/jwm | awk '{print $3}' | while read -r lib; do
+            [ -f "$lib" ] || continue
+            readelf -n "$lib" 2>/dev/null |
+              grep -Eq 'x86-64 ISA level needed: v[234]'
+          done; then
+            echo "ERROR: a linked shared library requires x86-64-v2 or higher" >&2
+            exit 1
           fi
 
       - name: Smoke test
-        if: ${{ matrix.cross == 'false' }}
         run: |
           set -euo pipefail
           cd jwm
@@ -308,45 +109,12 @@ jobs:
           cd jwm
 
           VER=$(grep -oP 'AC_INIT\(\[jwm\],\[\K[0-9.]+' configure.ac)
-          ARCH="${{ matrix.arch }}"
+          ARCH=$(dpkg --print-architecture)
           STAGE="$GITHUB_WORKSPACE/install"
           rm -rf "$STAGE"
+          make install DESTDIR="$STAGE"
 
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            make install DESTDIR="$STAGE" \
-              STRIP="${{ matrix.triplet }}-strip"
-          else
-            make install DESTDIR="$STAGE"
-          fi
-
-          if [ "${{ matrix.rebuild_deps }}" = "true" ]; then
-            DEP_PREFIX="$GITHUB_WORKSPACE/deps/prefix"
-
-            # 只复制 JWM 实际链接的非系统库，避免把整个依赖树都打进去。
-            mapfile -t NEEDED < <(
-              readelf -d "$STAGE/usr/bin/jwm" |
-              grep 'NEEDED' |
-              sed -E 's/.*\[([^]]+)\].*/\1/'
-            )
-
-            for soname in "${NEEDED[@]}"; do
-              found=$(find "$DEP_PREFIX/usr/lib/x86_64-linux-gnu" \
-                -type f -o -type l |
-                grep -E "/${soname}(\.|$)" |
-                head -1 || true)
-
-              if [ -n "$found" ]; then
-                mkdir -p "$STAGE/usr/lib/x86_64-linux-gnu"
-                cp -a "$found" "$STAGE/usr/lib/x86_64-linux-gnu/"
-              fi
-            done
-
-            # 让程序优先使用随包携带的 baseline 库。
-            patchelf --set-rpath '/usr/lib/x86_64-linux-gnu' \
-              "$STAGE/usr/bin/jwm"
-          fi
-
-          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.tar.gz" \
+          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_x86-64.tar.gz" \
             -C "$STAGE" .
 
           ROOT="$GITHUB_WORKSPACE/debroot"
@@ -357,14 +125,8 @@ jobs:
           mapfile -t ELFS < <(find "$ROOT" -type f -exec sh -c \
             'file -b "$1" | grep -q "^ELF"' _ {} \; -print)
 
-          if [ "${{ matrix.cross }}" = "true" ]; then
-            DEPS=$(dpkg-shlibdeps -O --ignore-missing-info "${ELFS[@]}" 2>/dev/null \
-              | sed 's/^shlibs:Depends=//' || true)
-          else
-            DEPS=$(dpkg-shlibdeps -O "${ELFS[@]}" 2>/dev/null \
-              | sed 's/^shlibs:Depends=//' || true)
-          fi
-
+          DEPS=$(dpkg-shlibdeps -O "${ELFS[@]}" 2>/dev/null \
+            | sed 's/^shlibs:Depends=//' || true)
           SIZE=$(du -ks "$ROOT" | cut -f1)
 
           {
@@ -376,17 +138,17 @@ jobs:
             echo "Depends: ${DEPS:-libc6, libx11-6}"
             echo "Section: x11"
             echo "Priority: optional"
-            echo "Description: Joe's Window Manager (${{ matrix.name }})"
-            echo "  Lightweight X11 window manager."
+            echo "Description: Joe's Window Manager (baseline x86-64)"
+            echo "  Lightweight X11 window manager for older x86-64 CPUs."
           } > "$ROOT/DEBIAN/control"
 
           dpkg-deb --build --root-owner-group "$ROOT" \
-            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.deb"
+            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_x86-64.deb"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jwm-${{ matrix.name }}-ubuntu26.04
+          name: jwm-x86-64-ubuntu24.04
           path: |
             jwm_*.tar.gz
             jwm_*.deb

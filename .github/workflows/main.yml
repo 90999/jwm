@@ -46,11 +46,21 @@ jobs:
           set -euo pipefail
           cd jwm
 
-          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而系统是 0.22。
-          sed -i '/AM_GNU_GETTEXT_VERSION/d' configure.ac
+          # 保留 AM_GNU_GETTEXT_VERSION，只替换版本号。
+          # 不能删除整行，否则 autopoint 会报 Missing version。
+          GETTEXT_VER=$(gettext --version | head -n1 | awk '{print $NF}')
+          echo "Using gettext version: $GETTEXT_VER"
+
+          sed -i -E \
+            "s/AM_GNU_GETTEXT_VERSION\(\[[^]]+\]\)/AM_GNU_GETTEXT_VERSION([${GETTEXT_VER}])/" \
+            configure.ac
+
+          grep -n 'AM_GNU_GETTEXT_VERSION' configure.ac
+
           autopoint --force
           ./autogen.sh
 
+          # JWM 的系统配置文件安装到 /etc/jwm。
           ./configure \
             --prefix=/usr \
             --sysconfdir=/etc/jwm \
@@ -113,6 +123,9 @@ jobs:
           STAGE="$GITHUB_WORKSPACE/install"
           rm -rf "$STAGE"
           make install DESTDIR="$STAGE"
+
+          echo "== Installed configuration files =="
+          find "$STAGE/etc/jwm" -maxdepth 2 -type f -printf '%P\n' | sort
 
           tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_x86-64.tar.gz" \
             -C "$STAGE" .

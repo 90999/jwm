@@ -6,7 +6,7 @@
  * @brief Clock tray component.
  *
  */
- 
+
 #include "jwm.h"
 #include "clock.h"
 #include "tray.h"
@@ -21,6 +21,44 @@
 #include "settings.h"
 #include "event.h"
 #include "action.h"
+/** Structure to respresent a clock tray component. */
+typedef struct ClockType {
+
+   TrayComponentType *cp;        /**< Common component data. */
+
+   char *format;                 /**< The time format to use. */
+   char *zone;                   /**< The time zone to use (NULL = local). */
+   struct ActionNode *actions;   /**< Actions */
+   TimeType lastTime;            /**< Currently displayed time. */
+
+   /* The following are used to control popups. */
+   int mousex;                /**< Last mouse x-coordinate. */
+   int mousey;                /**< Last mouse y-coordinate. */
+   TimeType mouseTime;        /**< Time of the last mouse motion. */
+
+   int userWidth;             /**< User-specified clock width (or 0). */
+   struct ClockType *next;    /**< Next clock in the list. */
+
+} ClockType;
+
+/** The default time format to use. */
+static const char *DEFAULT_FORMAT = "%I:%M %p";
+
+static ClockType *clocks;
+static void Create(TrayComponentType *cp);
+static void Resize(TrayComponentType *cp);
+static void Destroy(TrayComponentType *cp);
+static void ProcessClockButtonPress(TrayComponentType *cp,
+                                    int x, int y, int button);
+static void ProcessClockButtonRelease(TrayComponentType *cp,
+                                      int x, int y, int button);
+static void ProcessClockMotionEvent(TrayComponentType *cp,
+                                    int x, int y, int mask);
+
+static void DrawClock(ClockType *clk, const TimeType *now);
+
+static void SignalClock(const struct TimeType *now, int x, int y, Window w,
+                        void *data);
 
 #include <stdio.h>
 #include <string.h>
@@ -32,30 +70,6 @@
 #define JWM_ZZ_MAX_LEN  64
 #define JWM_ZZ_MARK     "@ZZ@"
 
-/** Structure to respresent a clock tray component. */
-typedef struct ClockType {
-
-   TrayComponentType *cp;        /**< Common component data. */
-   
-   char *format;                 /**< The time format to use. */
-   char *zone;                   /**< The time zone to use (NULL = local). */
-   struct ActionNode *actions;   /**< Actions */
-   TimeType lastTime;            /**< Currently displayed time. */
-   
-   /* The following are used to control popups. */
-   int mousex;                /**< Last mouse x-coordinate. */
-   int mousey;                /**< Last mouse y-coordinate. */
-   TimeType mouseTime;        /**< Time of the last mouse motion. */
-   
-   int userWidth;             /**< User-specified clock width (or 0). */
-   struct ClockType *next;    /**< Next clock in the list. */
-   
-} ClockType;
-
-/** The default time format to use. */
-static const char *DEFAULT_FORMAT = "%I:%M %p";
-
-static ClockType *clocks;
 
 /* @ZZ@ 状态 */
 static unsigned int zz_count = 0;
@@ -65,192 +79,6 @@ static char zz_value[JWM_ZZ_MAX_LEN + 1] = {0};
 /* 正在运行的脚本进程 PID */
 static pid_t zz_script_pid = -1;
 
-static void Create(TrayComponentType *cp);
-static void Resize(TrayComponentType *cp);
-static void Destroy(TrayComponentType *cp);
-static void ProcessClockButtonPress(TrayComponentType *cp,
-                                    int x, int y, int button);
-static void ProcessClockButtonRelease(TrayComponentType *cp,
-                                      int x, int y, int button);
-static void ProcessClockMotionEvent(TrayComponentType *cp,
-                                    int x, int y, int mask);
-									
-static void DrawClock(ClockType *clk, const TimeType *now);
-
-static void SignalClock(const struct TimeType *now, int x, int y, Window w,
-                        void *data);
-
-static void ReadJwmZz(void);
-static void RunJwmZzScript(void);
-static void UpdateJwmZz(void);
-static const char *ReplaceJwmZz(const char *input);
-
-/** Initialize clocks. */
-void InitializeClock(void)
-{
-   clocks = NULL;
-}
-
-/** Start clock(s). */
-void StartupClock(void)
-{
-   ClockType *clk;
-   for(clk = clocks; clk; clk = clk->next) {
-      if(clk->cp->requestedWidth == 0) {
-         clk->cp->requestedWidth = 1;
-      }
-      if(clk->cp->requestedHeight == 0) {
-         clk->cp->requestedHeight = GetStringHeight(FONT_CLOCK) + 4;
-      }
-   }
-}
-
-/** Destroy clock(s). */
-void DestroyClock(void)
-{
-   while(clocks) {
-      ClockType *cp = clocks->next;
-	  
-      if(clocks->format) {
-         Release(clocks->format);
-      }
-      if(clocks->zone) {
-         Release(clocks->zone);
-      }
-      DestroyActions(clocks->actions);
-      UnregisterCallback(SignalClock, clocks);
-	  
-      Release(clocks);
-      clocks = cp;
-   }
-}
-
-/** Create a clock tray component. */
-TrayComponentType *CreateClock(const char *format, const char *zone,
-                               int width, int height)
-{
-
-   TrayComponentType *cp;
-   ClockType *clk;
-
-   clk = Allocate(sizeof(ClockType));
-   clk->next = clocks;
-   clocks = clk;
-
-   clk->mousex = -settings.doubleClickDelta;
-   clk->mousey = -settings.doubleClickDelta;
-   clk->mouseTime.seconds = 0;
-   clk->mouseTime.ms = 0;
-   clk->userWidth = 0;
-
-   if(!format) {
-      format = DEFAULT_FORMAT;
-   }
-
-   clk->format = CopyString(format);
-   clk->zone = CopyString(zone);
-   clk->actions = NULL;
-   memset(&clk->lastTime, 0, sizeof(clk->lastTime));
-
-   cp = CreateTrayComponent();
-   cp->object = clk;
-   clk->cp = cp;
-
-   if(width > 0) {
-      cp->requestedWidth = width;
-      clk->userWidth = 1;
-   } else {
-      cp->requestedWidth = 0;
-      clk->userWidth = 0;
-   }
-   cp->requestedHeight = height;
-   
-   cp->Create = Create;
-   cp->Resize = Resize;
-   cp->Destroy = Destroy;
-   cp->ProcessButtonPress = ProcessClockButtonPress;
-   cp->ProcessButtonRelease = ProcessClockButtonRelease;
-   cp->ProcessMotionEvent = ProcessClockMotionEvent;
-
-   RegisterCallback(Min(900, settings.popupDelay / 2), SignalClock, clk);
-
-   return cp;
-}
-
-/** Add an action to a clock. */
-void AddClockAction(TrayComponentType *cp,
-                    const char *action,
-                    int mask)
-{
-   ClockType *clock = (ClockType*)cp->object;
-   AddAction(&clock->actions, action, mask);
-}
-
-/** Initialize a clock tray component. */
-void Create(TrayComponentType *cp)
-{
-   cp->pixmap = JXCreatePixmap(display, rootWindow, cp->width, cp->height,
-                               rootDepth);
-}
-
-/** Resize a clock tray component. */
-void Resize(TrayComponentType *cp)
-{
-
-   ClockType *clk;
-   TimeType now;
-
-   Assert(cp);
-   
-   clk = (ClockType*)cp->object;
-   
-   Assert(clk);
-
-   if(cp->pixmap != None) {
-      JXFreePixmap(display, cp->pixmap);
-   }
-
-   cp->pixmap = JXCreatePixmap(display, rootWindow, cp->width, cp->height,
-                               rootDepth);
-							   
-   memset(&clk->lastTime, 0, sizeof(clk->lastTime));
-   
-   GetCurrentTime(&now);
-   DrawClock(clk, &now);
-   
-}
-
-/** Destroy a clock tray component. */
-void Destroy(TrayComponentType *cp)
-{
-   Assert(cp);
-   if(cp->pixmap != None) {
-      JXFreePixmap(display, cp->pixmap);
-   }
-}
-
-/** Process a press event on a clock tray component. */
-void ProcessClockButtonPress(TrayComponentType *cp, int x, int y, int button)
-{
-   const ClockType *clk = (ClockType*)cp->object;
-   ProcessActionPress(clk->actions, cp, x, y, button);
-}
-
-void ProcessClockButtonRelease(TrayComponentType *cp, int x, int y, int button)
-{
-   const ClockType *clk = (ClockType*)cp->object;
-   ProcessActionRelease(clk->actions, cp, x, y, button);
-}
-
-/** Process a motion event on a clock tray component. */
-void ProcessClockMotionEvent(TrayComponentType *cp,
-                             int x, int y, int mask)
-{
-   ClockType *clk = (ClockType*)cp->object;
-   clk->mousex = cp->screenx + x;
-   clk->mousey = cp->screeny + y;
-   GetCurrentTime(&clk->mouseTime);
-}
 
 /**
  * 读取 /etc/jwm/jwm_zz。
@@ -301,40 +129,13 @@ static void ReadJwmZz(void)
  */
 static void RunJwmZzScript(void)
 {
-   pid_t pid;
-   int status;
-
-   /* 非阻塞回收已经退出的脚本进程 */
-   if(zz_script_pid > 0) {
-      if(waitpid(zz_script_pid, &status, WNOHANG) == zz_script_pid) {         zz_script_pid = -1;
-      } else {
-         /* 脚本仍在运行，跳过 */
-         return;
-      }
-   }
-
-   pid = fork();
-
-   if(pid < 0) {      return;   }
-
-   if(pid == 0) {
-      /* 第一个子进程再 fork，让脚本由 init 收养 */
-      pid_t pid2 = fork();
-
-      if(pid2 < 0) {         _exit(127);      }
-      if(pid2 == 0) {         execl(JWM_ZZ_SCRIPT, JWM_ZZ_SCRIPT, (char *)NULL);         _exit(127);      }
-
-      _exit(0);
-   }
-
-   /* 父进程不等待，只记录第一个子进程 PID */
-   zz_script_pid = pid;
+	system(JWM_ZZ_SCRIPT " &");
 }
 
 /**
  * 累计一次时钟回调。
  *
- * 达到 N 次后读取 jwm_zz，并后台执行生成脚本。
+ * 达到 N*3*300ms 后读取 jwm_zz，并后台执行生成脚本。
  */
 static void UpdateJwmZz(void)
 {
@@ -342,7 +143,7 @@ static void UpdateJwmZz(void)
 
    if(zz_n == 0) {      zz_n = 1;   }
 
-   if(zz_count >= zz_n) {
+   if(zz_count >= zz_n*3) {
       zz_count = 0;
 
       ReadJwmZz();
@@ -369,6 +170,174 @@ static const char *ReplaceJwmZz(const char *input)
    return output;
 }
 
+
+
+/** Initialize clocks. */
+void InitializeClock(void)
+{
+   clocks = NULL;
+}
+
+/** Start clock(s). */
+void StartupClock(void)
+{
+   ClockType *clk;
+   for(clk = clocks; clk; clk = clk->next) {
+      if(clk->cp->requestedWidth == 0) {
+         clk->cp->requestedWidth = 1;
+      }
+      if(clk->cp->requestedHeight == 0) {
+         clk->cp->requestedHeight = GetStringHeight(FONT_CLOCK) + 4;
+      }
+   }
+}
+
+/** Destroy clock(s). */
+void DestroyClock(void)
+{
+   while(clocks) {
+      ClockType *cp = clocks->next;
+
+      if(clocks->format) {
+         Release(clocks->format);
+      }
+      if(clocks->zone) {
+         Release(clocks->zone);
+      }
+      DestroyActions(clocks->actions);
+      UnregisterCallback(SignalClock, clocks);
+
+      Release(clocks);
+      clocks = cp;
+   }
+}
+
+/** Create a clock tray component. */
+TrayComponentType *CreateClock(const char *format, const char *zone,
+                               int width, int height)
+{
+
+   TrayComponentType *cp;
+   ClockType *clk;
+
+   clk = Allocate(sizeof(ClockType));
+   clk->next = clocks;
+   clocks = clk;
+
+   clk->mousex = -settings.doubleClickDelta;
+   clk->mousey = -settings.doubleClickDelta;
+   clk->mouseTime.seconds = 0;
+   clk->mouseTime.ms = 0;
+   clk->userWidth = 0;
+
+   if(!format) {
+      format = DEFAULT_FORMAT;
+   }
+
+   clk->format = CopyString(format);
+   clk->zone = CopyString(zone);
+   clk->actions = NULL;
+   memset(&clk->lastTime, 0, sizeof(clk->lastTime));
+
+   cp = CreateTrayComponent();
+   cp->object = clk;
+   clk->cp = cp;
+
+   if(width > 0) {
+      cp->requestedWidth = width;
+      clk->userWidth = 1;
+   } else {
+      cp->requestedWidth = 0;
+      clk->userWidth = 0;
+   }
+   cp->requestedHeight = height;
+
+   cp->Create = Create;
+   cp->Resize = Resize;
+   cp->Destroy = Destroy;
+   cp->ProcessButtonPress = ProcessClockButtonPress;
+   cp->ProcessButtonRelease = ProcessClockButtonRelease;
+   cp->ProcessMotionEvent = ProcessClockMotionEvent;
+
+   RegisterCallback(Min(900, settings.popupDelay / 2), SignalClock, clk);
+
+   return cp;
+}
+
+/** Add an action to a clock. */
+void AddClockAction(TrayComponentType *cp,
+                    const char *action,
+                    int mask)
+{
+   ClockType *clock = (ClockType*)cp->object;
+   AddAction(&clock->actions, action, mask);
+}
+
+/** Initialize a clock tray component. */
+void Create(TrayComponentType *cp)
+{
+   cp->pixmap = JXCreatePixmap(display, rootWindow, cp->width, cp->height,
+                               rootDepth);
+}
+
+/** Resize a clock tray component. */
+void Resize(TrayComponentType *cp)
+{
+
+   ClockType *clk;
+   TimeType now;
+
+   Assert(cp);
+
+   clk = (ClockType*)cp->object;
+
+   Assert(clk);
+
+   if(cp->pixmap != None) {
+      JXFreePixmap(display, cp->pixmap);
+   }
+
+   cp->pixmap = JXCreatePixmap(display, rootWindow, cp->width, cp->height,
+                               rootDepth);
+
+   memset(&clk->lastTime, 0, sizeof(clk->lastTime));
+
+   GetCurrentTime(&now);
+   DrawClock(clk, &now);
+
+}
+
+/** Destroy a clock tray component. */
+void Destroy(TrayComponentType *cp)
+{
+   Assert(cp);
+   if(cp->pixmap != None) {
+      JXFreePixmap(display, cp->pixmap);
+   }
+}
+
+/** Process a press event on a clock tray component. */
+void ProcessClockButtonPress(TrayComponentType *cp, int x, int y, int button)
+{
+   const ClockType *clk = (ClockType*)cp->object;
+   ProcessActionPress(clk->actions, cp, x, y, button);
+}
+
+void ProcessClockButtonRelease(TrayComponentType *cp, int x, int y, int button)
+{
+   const ClockType *clk = (ClockType*)cp->object;
+   ProcessActionRelease(clk->actions, cp, x, y, button);
+}
+
+/** Process a motion event on a clock tray component. */
+void ProcessClockMotionEvent(TrayComponentType *cp,
+                             int x, int y, int mask)
+{
+   ClockType *clk = (ClockType*)cp->object;
+   clk->mousex = cp->screenx + x;
+   clk->mousey = cp->screeny + y;
+   GetCurrentTime(&clk->mouseTime);
+}
 /** Update a clock tray component. */
 void SignalClock(const TimeType *now, int x, int y, Window w, void *data)
 {
@@ -392,7 +361,7 @@ void SignalClock(const TimeType *now, int x, int y, Window w, void *data)
          ShowPopup(x, y, longTime, POPUP_CLOCK);
       }
    }
-   
+
 }
 
 /** Draw a clock tray component. */
@@ -419,9 +388,10 @@ void DrawClock(ClockType *clk, const TimeType *now)
    timeString = GetTimeString(clk->format, clk->zone);
    timeString = ReplaceJwmZz(timeString);
 
+
    tmpTimeString = CopyString(timeString);
    token = strtok(tmpTimeString, "\n");
-   
+
    linesCount = 0;
    tmpWidth = 0;
    maxTokenWidth = 0;
@@ -429,15 +399,15 @@ void DrawClock(ClockType *clk, const TimeType *now)
    while(token) {
       linesCount++;
       tmpWidth = GetStringWidth(FONT_CLOCK, token);
-      if(tmpWidth > maxTokenWidth) {
+      if (tmpWidth > maxTokenWidth)	{
          maxTokenWidth = tmpWidth;
       }
-	  
+
       token = strtok(NULL, "\n");
    }
 
    /**< Resize clock if width of time/date string bigger than component width */
-   if(maxTokenWidth > cp->width) {
+   if (maxTokenWidth > cp->width) {
       clk->cp->requestedWidth = maxTokenWidth + CLOCK_BORDER_SIZE * 2;
       ResizeTray(clk->cp->tray);
    }
@@ -445,7 +415,7 @@ void DrawClock(ClockType *clk, const TimeType *now)
    sheight = GetStringHeight(FONT_CLOCK);
    yoffset = (cp->height - sheight) / 2;
 
-   if(linesCount > 1) {
+   if (linesCount > 1) {
       yoffset = (cp->height - sheight * linesCount) / 2;
    }
 
@@ -457,7 +427,7 @@ void DrawClock(ClockType *clk, const TimeType *now)
    } else {
       DrawGradient(cp->pixmap, rootGC,
                     colors[COLOR_CLOCK_BG1], colors[COLOR_CLOCK_BG2],
-                    0, 0, cp->width, cp->height,gradients[COLOR_CLOCK_BG1]);
+                   0, 0, cp->width, cp->height, gradients[COLOR_CLOCK_BG1]);
    }
 
    /* Draw the clock. */
@@ -471,7 +441,7 @@ void DrawClock(ClockType *clk, const TimeType *now)
       RenderString(cp->pixmap, FONT_CLOCK, COLOR_CLOCK_FG,
                    (cp->width - tokenWidth) / 2, yoffset - 1,
                    cp->width, token);
-				   
+
       yoffset += sheight * i;
       token = strtok(NULL, "\n");
    }
@@ -479,3 +449,4 @@ void DrawClock(ClockType *clk, const TimeType *now)
    UpdateSpecificTray(clk->cp->tray, clk->cp);
    Release(tmpTimeString);
 }
+

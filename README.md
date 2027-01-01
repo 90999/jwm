@@ -15,7 +15,7 @@ printf '\x50' > "$OUT"
 date >> "$OUT"
 
 .jwmrc
-<Clock format="%m-%d %H:%M:%S    @ZZ@"/>  
+“<Clock format="%m-%d %H:%M:%S    @ZZ@"/>  ”
 
 
 

@@ -1,4 +1,4 @@
-name: Build JWM for i2957U and Ubuntu 26.04
+name: Build JWM for i2957U
 
 on:
   push:
@@ -11,54 +11,23 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ matrix.runner }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: x86-64-i2957u
-            runner: ubuntu-24.04
-            arch: amd64
-            cflags: "-O2 -march=x86-64 -mtune=generic"
-            check_isa: true
-
-          - name: x86-64-ubuntu2604
-            runner: ubuntu-26.04
-            arch: amd64
-            cflags: "-O2 -march=x86-64 -mtune=generic"
-            check_isa: false
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Install build dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
-
-          if [ "${{ matrix.runner }}" = "ubuntu-26.04" ]; then
-            # Ubuntu 26.04 中 gdk-pixbuf 开发包使用连字符命名。
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              --no-install-recommends \
-              build-essential \
-              autoconf automake libtool pkg-config gettext autopoint \
-              dpkg-dev file \
-              libx11-dev libxext-dev libxft-dev libxinerama-dev \
-              libxmu-dev libxpm-dev libxrender-dev \
-              libpng-dev libjpeg-dev \
-              libcairo2-dev librsvg2-dev libpango1.0-dev \
-              libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
-          else
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              --no-install-recommends \
-              build-essential \
-              autoconf automake libtool pkg-config gettext autopoint \
-              dpkg-dev file \
-              libx11-dev libxext-dev libxft-dev libxinerama-dev \
-              libxmu-dev libxpm-dev libxrender-dev \
-              libpng-dev libjpeg-dev \
-              libcairo2-dev librsvg2-dev libpango1.0-dev \
-              libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
-          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            build-essential \
+            autoconf automake libtool pkg-config gettext autopoint \
+            dpkg-dev file \
+            libx11-dev libxext-dev libxft-dev libxinerama-dev \
+            libxmu-dev libxpm-dev libxrender-dev \
+            libpng-dev libjpeg-dev \
+            libcairo2-dev librsvg2-dev libpango1.0-dev \
+            libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
 
       - name: Checkout JWM source
         uses: actions/checkout@v4
@@ -69,28 +38,27 @@ jobs:
 
       - name: Configure and build
         env:
-          CFLAGS: ${{ matrix.cflags }}
-          CXXFLAGS: ${{ matrix.cflags }}
+          # i2957U 是 Haswell 低功耗处理器，不保证支持 x86-64-v2。
+          # 强制生成基础 x86-64 指令。
+          CFLAGS: "-O2 -march=x86-64 -mtune=generic"
+          CXXFLAGS: "-O2 -march=x86-64 -mtune=generic"
         run: |
           set -euo pipefail
           cd jwm
 
-          # 两个构建环境都使用 gettext 0.21。
-          # 上游默认写死 0.20，会导致 po/Makefile.in.in 与 autoconf 宏版本不一致。
-          sed -i 's/AM_GNU_GETTEXT_VERSION(\[0\.20\])/AM_GNU_GETTEXT_VERSION([0.21])/' configure.ac
-
+          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而系统是 0.22。
+          sed -i '/AM_GNU_GETTEXT_VERSION/d' configure.ac
           autopoint --force
           ./autogen.sh
 
           ./configure \
             --prefix=/usr \
-            --sysconfdir=/etc \
+            --sysconfdir=/etc/jwm \
             --disable-silent-rules
 
           make -j"$(nproc)"
 
       - name: Verify binary and dependency ISA levels
-        if: ${{ matrix.check_isa }}
         run: |
           set -euo pipefail
           cd jwm
@@ -114,7 +82,7 @@ jobs:
             fi
           done | sort -u
 
-          # i2957U 环境要求主程序和所有依赖都不能要求 v2/v3/v4。
+          # 主程序必须是基础 x86-64；任何依赖要求 v2/v3/v4 都直接失败。
           if readelf -n src/jwm | grep -Eq 'x86-64 ISA level needed: v[234]'; then
             echo "ERROR: JWM itself requires x86-64-v2 or higher" >&2
             exit 1
@@ -146,7 +114,7 @@ jobs:
           rm -rf "$STAGE"
           make install DESTDIR="$STAGE"
 
-          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.tar.gz" \
+          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_x86-64.tar.gz" \
             -C "$STAGE" .
 
           ROOT="$GITHUB_WORKSPACE/debroot"
@@ -170,17 +138,17 @@ jobs:
             echo "Depends: ${DEPS:-libc6, libx11-6}"
             echo "Section: x11"
             echo "Priority: optional"
-            echo "Description: Joe's Window Manager (${{ matrix.name }})"
-            echo "  Lightweight X11 window manager."
+            echo "Description: Joe's Window Manager (baseline x86-64)"
+            echo "  Lightweight X11 window manager for older x86-64 CPUs."
           } > "$ROOT/DEBIAN/control"
 
           dpkg-deb --build --root-owner-group "$ROOT" \
-            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.deb"
+            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_x86-64.deb"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jwm-${{ matrix.name }}
+          name: jwm-x86-64-ubuntu24.04
           path: |
             jwm_*.tar.gz
             jwm_*.deb

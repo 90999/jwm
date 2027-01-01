@@ -46,8 +46,10 @@ jobs:
           set -euo pipefail
           cd jwm
 
-          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而系统是 0.22。
-          sed -i '/AM_GNU_GETTEXT_VERSION/d' configure.ac
+          # Ubuntu 24.04 使用 gettext 0.21。
+          # 上游写死的是 0.20，会导致 po/Makefile.in.in 与 autoconf 宏版本不一致。
+          sed -i 's/AM_GNU_GETTEXT_VERSION(\[0\.20\])/AM_GNU_GETTEXT_VERSION([0.21])/' configure.ac
+
           autopoint --force
           ./autogen.sh
 

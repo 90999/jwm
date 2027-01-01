@@ -7,7 +7,7 @@ on:
 
 env:
   # 编译官方上游；要编译自己的 fork，改成你的仓库名和分支
-  JWM_REPO: 90999/jwm
+  JWM_REPO: joewing/jwm
   JWM_REF: master
 
 jobs:
@@ -27,6 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
             build-essential \
             autoconf automake libtool pkg-config gettext autopoint \
             dpkg-dev file \
@@ -34,7 +35,7 @@ jobs:
             libxmu-dev libxpm-dev libxrender-dev \
             libpng-dev libjpeg-dev \
             libcairo2-dev librsvg2-dev libpango1.0-dev \
-            libfreetype6-dev libfontconfig1-dev libgdk-pixbuf2.0-dev
+            libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
 
       - name: Checkout JWM source
         uses: actions/checkout@v4
@@ -75,7 +76,7 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}.tar.gz" \
             -C "$STAGE" .
 
-          # deb 包：运行时依赖由 dpkg-shlibdeps 自动计算，避免手写包名随版本变化
+          # deb 包：运行时依赖由 dpkg-shlibdeps 自动计算
           ROOT="$GITHUB_WORKSPACE/debroot"
           rm -rf "$ROOT"
           mkdir -p "$ROOT/DEBIAN"

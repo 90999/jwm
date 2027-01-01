@@ -1,3 +1,28 @@
+修改了clock.c文件，然后可以N×900ms显示实时内容
+
+/etc/jwm/jwm_zz.sh
+
+#!/bin/bash
+set -euo pipefail
+
+OUT="/etc/jwm/jwm_zz"
+
+
+# 第 1 字节固定为 N×900ms 重新加载第2个字节开始的内容输出到@ZZ@上
+printf '\x50' > "$OUT"
+
+# 第 2 字节开始写入 date 输出
+date >> "$OUT"
+
+.jwmrc
+<Clock format="%m-%d %H:%M:%S    @ZZ@"/>  
+
+
+
+
+
+
+
 JWM (Joe's Window Manager)
 ==============================================================================
 

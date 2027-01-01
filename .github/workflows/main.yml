@@ -1,4 +1,4 @@
-name: Build JWM on Ubuntu 26.04
+name: Build JWM multi-arch
 
 on:
   push:
@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 
 env:
-  # 编译官方上游；要编译自己的 fork，改成你的仓库名和分支
   JWM_REPO: joewing/jwm
   JWM_REF: master
 
@@ -17,25 +16,81 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          - name: x86-64
             runner: ubuntu-26.04
-          - arch: arm64
+            arch: amd64
+            triplet: x86_64-linux-gnu
+            cflags: "-O2 -march=x86-64"
+            cross: false
+
+          - name: x86-64-v2
+            runner: ubuntu-26.04
+            arch: amd64
+            triplet: x86_64-linux-gnu
+            cflags: "-O2 -march=x86-64-v2"
+            cross: false
+
+          - name: x86-64-v3
+            runner: ubuntu-26.04
+            arch: amd64
+            triplet: x86_64-linux-gnu
+            cflags: "-O2 -march=x86-64-v3"
+            cross: false
+
+          - name: x86-64-v4
+            runner: ubuntu-26.04
+            arch: amd64
+            triplet: x86_64-linux-gnu
+            cflags: "-O2 -march=x86-64-v4"
+            cross: false
+
+          - name: arm32
+            runner: ubuntu-26.04
+            arch: armhf
+            triplet: arm-linux-gnueabihf
+            cflags: "-O2 -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard"
+            cross: true
+
+          - name: arm64
             runner: ubuntu-26.04-arm
+            arch: arm64
+            triplet: aarch64-linux-gnu
+            cflags: "-O2 -march=armv8-a"
+            cross: false
 
     steps:
       - name: Install build dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            --no-install-recommends \
-            build-essential \
-            autoconf automake libtool pkg-config gettext autopoint \
-            dpkg-dev file \
-            libx11-dev libxext-dev libxft-dev libxinerama-dev \
-            libxmu-dev libxpm-dev libxrender-dev \
-            libpng-dev libjpeg-dev \
-            libcairo2-dev librsvg2-dev libpango1.0-dev \
-            libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
+
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              --no-install-recommends \
+              build-essential \
+              autoconf automake libtool pkg-config gettext autopoint \
+              dpkg-dev file \
+              gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
+              libx11-dev:armhf libxext-dev:armhf libxft-dev:armhf \
+              libxinerama-dev:armhf libxmu-dev:armhf libxpm-dev:armhf \
+              libxrender-dev:armhf \
+              libpng-dev:armhf libjpeg-dev:armhf \
+              libcairo2-dev:armhf librsvg2-dev:armhf \
+              libpango1.0-dev:armhf \
+              libfreetype-dev:armhf libfontconfig-dev:armhf \
+              libgdk-pixbuf-2.0-dev:armhf
+          else
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              --no-install-recommends \
+              build-essential \
+              autoconf automake libtool pkg-config gettext autopoint \
+              dpkg-dev file \
+              libx11-dev libxext-dev libxft-dev libxinerama-dev \
+              libxmu-dev libxpm-dev libxrender-dev \
+              libpng-dev libjpeg-dev \
+              libcairo2-dev librsvg2-dev libpango1.0-dev \
+              libfreetype-dev libfontconfig-dev libgdk-pixbuf-2.0-dev
+          fi
 
       - name: Checkout JWM source
         uses: actions/checkout@v4
@@ -45,24 +100,62 @@ jobs:
           path: jwm
 
       - name: Configure and build
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          CXXFLAGS: ${{ matrix.cflags }}
         run: |
           set -euo pipefail
           cd jwm
 
-          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而 26.04 自带的是 0.22；
-          # autogen.sh 又未调用 autopoint，导致 "gettext infrastructure mismatch"。
-          # 去掉写死的版本要求，用当前 gettext 刷新 po 基础设施后再 autoreconf。
+          # 上游 po/Makefile.in.in 是 gettext 0.20 模板，而系统是 0.22。
           sed -i '/AM_GNU_GETTEXT_VERSION/d' configure.ac
           autopoint --force
           ./autogen.sh
 
-          ./configure \
-            --prefix=/usr \
-            --sysconfdir=/etc \
-            --disable-silent-rules
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            # 交叉编译时，只让目标平台的 pkg-config 查找 armhf 依赖。
+            export PKG_CONFIG_LIBDIR="/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/arm-linux-gnueabihf/pkgconfig"
+            export PKG_CONFIG_PATH=""
+
+            ./configure \
+              --host="${{ matrix.triplet }}" \
+              --build="$(dpkg-architecture -qDEB_BUILD_GNU_TYPE)" \
+              --prefix=/usr \
+              --sysconfdir=/etc \
+              --disable-silent-rules \
+              CC="${{ matrix.triplet }}-gcc" \
+              CXX="${{ matrix.triplet }}-g++" \
+              AR="${{ matrix.triplet }}-ar" \
+              RANLIB="${{ matrix.triplet }}-ranlib" \
+              STRIP="${{ matrix.triplet }}-strip"
+          else
+            ./configure \
+              --prefix=/usr \
+              --sysconfdir=/etc \
+              --disable-silent-rules
+          fi
+
           make -j"$(nproc)"
 
+      - name: Verify architecture
+        run: |
+          set -euo pipefail
+          cd jwm
+
+          file src/jwm
+          readelf -h src/jwm | grep -E 'Machine:|Class:'
+
+          # 确认编译参数确实进入了目标文件。
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            ${{ matrix.triplet }}-objdump -d src/jwm |
+              grep -m1 -E 'vmov|vldr|vstr' || true
+          else
+            objdump -d src/jwm |
+              grep -m1 -E 'avx|ymm|zmm' || true
+          fi
+
       - name: Smoke test
+        if: ${{ matrix.cross == 'false' }}
         run: |
           set -euo pipefail
           cd jwm
@@ -74,16 +167,20 @@ jobs:
           cd jwm
 
           VER=$(grep -oP 'AC_INIT\(\[jwm\],\[\K[0-9.]+' configure.ac)
-          ARCH=$(dpkg --print-architecture)
+          ARCH="${{ matrix.arch }}"
           STAGE="$GITHUB_WORKSPACE/install"
           rm -rf "$STAGE"
-          make install DESTDIR="$STAGE"
 
-          # 保留 /usr 目录结构的 tar.gz
-          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}.tar.gz" \
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            make install DESTDIR="$STAGE" \
+              STRIP="${{ matrix.triplet }}-strip"
+          else
+            make install DESTDIR="$STAGE"
+          fi
+
+          tar -czf "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.tar.gz" \
             -C "$STAGE" .
 
-          # deb 包：运行时依赖由 dpkg-shlibdeps 自动计算
           ROOT="$GITHUB_WORKSPACE/debroot"
           rm -rf "$ROOT"
           mkdir -p "$ROOT/DEBIAN"
@@ -91,8 +188,15 @@ jobs:
 
           mapfile -t ELFS < <(find "$ROOT" -type f -exec sh -c \
             'file -b "$1" | grep -q "^ELF"' _ {} \; -print)
-          DEPS=$(dpkg-shlibdeps -O "${ELFS[@]}" 2>/dev/null \
-            | sed 's/^shlibs:Depends=//' || true)
+
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            DEPS=$(dpkg-shlibdeps -O --ignore-missing-info "${ELFS[@]}" 2>/dev/null \
+              | sed 's/^shlibs:Depends=//' || true)
+          else
+            DEPS=$(dpkg-shlibdeps -O "${ELFS[@]}" 2>/dev/null \
+              | sed 's/^shlibs:Depends=//' || true)
+          fi
+
           SIZE=$(du -ks "$ROOT" | cut -f1)
 
           {
@@ -104,17 +208,17 @@ jobs:
             echo "Depends: ${DEPS:-libc6, libx11-6}"
             echo "Section: x11"
             echo "Priority: optional"
-            echo "Description: Joe's Window Manager"
+            echo "Description: Joe's Window Manager (${{ matrix.name }})"
             echo "  Lightweight X11 window manager."
           } > "$ROOT/DEBIAN/control"
 
           dpkg-deb --build --root-owner-group "$ROOT" \
-            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}.deb"
+            "$GITHUB_WORKSPACE/jwm_${VER}_${ARCH}_${{ matrix.name }}.deb"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jwm-${{ matrix.arch }}-ubuntu26.04
+          name: jwm-${{ matrix.name }}-ubuntu26.04
           path: |
             jwm_*.tar.gz
             jwm_*.deb
